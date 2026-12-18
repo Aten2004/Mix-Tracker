@@ -2,15 +2,26 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, Save, Sparkles, CheckCircle2, X } from 'lucide-react';
+import { ArrowLeft, Save, Sparkles, X } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { JobItem, formatToStandardDate, isDateString } from '@/lib/parser';
+import {
+  JobItem,
+  WorkspaceConfig,
+  DEFAULT_WORKSPACE_CONFIG,
+  formatToStandardDate,
+  isDateString,
+  parseFlexibleChatSchedule,
+  formatStepDateRange
+} from '@/lib/parser';
 
 export default function QuickImportPage() {
+  const [workspaceConfigs, setWorkspaceConfigs] = useState<WorkspaceConfig[]>([]);
   const [workspaces, setWorkspaces] = useState<string[]>([]);
   const [targetWorkspace, setTargetWorkspace] = useState('');
   // เลือกว่าจะนำเข้าเป็นรอบปัจจุบัน (รอคิดเงิน) หรือประวัติเก่า (ปิดรอบแล้ว)
   const [importStatus, setImportStatus] = useState<'pending' | 'billed'>('pending');
+  const [refMonth, setRefMonth] = useState('');
+  const [customTitle, setCustomTitle] = useState('');
   
   const [rawText, setRawText] = useState('');
   const [parsedJobs, setParsedJobs] = useState<JobItem[]>([]);
@@ -18,12 +29,35 @@ export default function QuickImportPage() {
   const [saving, setSaving] = useState(false);
   const [modalMessage, setModalMessage] = useState<{ title: string; desc: string } | null>(null);
 
+  const activeWs = workspaceConfigs.find(w => w.name === targetWorkspace) || {
+    name: targetWorkspace,
+    ...DEFAULT_WORKSPACE_CONFIG
+  };
+  const isFlexibleOrEpisode = activeWs.billing_unit === 'episode' || activeWs.schedule_mode === 'flexible';
+
   // ดึง Workspaces จริงจาก Supabase และจำค่าทีมที่เลือกไว้ล่าสุด
   useEffect(() => {
+    queueMicrotask(() => {
+      const now = new Date();
+      setRefMonth(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`);
+    });
     async function loadWorkspaces() {
-      const { data } = await supabase.from('workspaces').select('name').order('created_at', { ascending: true });
+      const { data } = await supabase
+        .from('workspaces')
+        .select('name, monthly_target, billing_unit, rate_per_unit, tax_rate, naming_mode, schedule_mode')
+        .order('created_at', { ascending: true });
       if (data && data.length > 0) {
-        const names = data.map(w => w.name);
+        const configs: WorkspaceConfig[] = data.map(w => ({
+          name: w.name,
+          monthly_target: Number(w.monthly_target) || 14700,
+          billing_unit: w.billing_unit === 'episode' ? 'episode' : 'minute',
+          rate_per_unit: w.rate_per_unit !== undefined && w.rate_per_unit !== null ? Number(w.rate_per_unit) : 15,
+          tax_rate: w.tax_rate !== undefined && w.tax_rate !== null ? Number(w.tax_rate) : 3,
+          naming_mode: w.naming_mode === 'title' ? 'title' : 'code',
+          schedule_mode: w.schedule_mode === 'flexible' ? 'flexible' : 'fixed'
+        }));
+        setWorkspaceConfigs(configs);
+        const names = configs.map(w => w.name);
         setWorkspaces(names);
         const savedWs = localStorage.getItem('mix_selected_ws');
         if (savedWs && names.includes(savedWs)) {
@@ -38,6 +72,45 @@ export default function QuickImportPage() {
 
   const handleParse = () => {
     if (!rawText.trim()) return;
+
+    // รองรับข้อความแชทแบบมีขั้นตอน 【...】 สำหรับทีมยืดหยุ่น/รายตอน
+    const looksLikeChat = isFlexibleOrEpisode && (/【[^】]+】|\[[^\]]+\]|^(?:อีพี|ep\.?|ตอนที่)/im.test(rawText));
+    if (looksLikeChat) {
+      const [yStr, mStr] = (refMonth || '').split('-');
+      const now = new Date();
+      const refY = parseInt(yStr, 10) || now.getFullYear();
+      const refM = parseInt(mStr, 10) || now.getMonth() + 1;
+      const blocks = rawText.split(/\n\s*---+\s*\n/).map(b => b.trim()).filter(Boolean);
+      const chatItems: JobItem[] = [];
+
+      blocks.forEach(block => {
+        const parsed = parseFlexibleChatSchedule(block, refY, refM);
+        const resolvedTitle = customTitle.trim() || parsed.title || 'งานไม่มีชื่อ';
+        const eps = parsed.episodes.length > 0 ? parsed.episodes : [''];
+        eps.forEach(ep => {
+          chatItems.push({
+            id: `${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
+            workspace: targetWorkspace,
+            title: resolvedTitle,
+            episode: ep,
+            minutes: 0,
+            drive_url: parsed.drive_url,
+            date_glao: parsed.date_glao,
+            date_pak: parsed.date_pak,
+            date_mix: parsed.date_mix,
+            date_sub: parsed.date_sub,
+            date_deadline: parsed.date_deadline || parsed.date_mix || new Date().toISOString().split('T')[0],
+            schedule_steps: parsed.steps,
+            isIncludedInBilling: importStatus === 'pending',
+            status: importStatus
+          });
+        });
+      });
+
+      setParsedJobs(chatItems);
+      setStatusMessage(`แปลงข้อความแชทเรียบร้อย พบ ${chatItems.length} รายการ (สถานะ: ${importStatus === 'pending' ? 'รอบปัจจุบัน' : 'ประวัติเก่า'})`);
+      return;
+    }
     const lines = rawText.split('\n').map(l => l.trim()).filter(Boolean);
     const newItems: JobItem[] = [];
     let currentTitle = '';
@@ -147,7 +220,8 @@ export default function QuickImportPage() {
         localStorage.setItem('mix_selected_ws', targetWorkspace);
       }
 
-      const payload = parsedJobs.map(j => ({
+      const baseTs = Date.now();
+      const payload = parsedJobs.map((j, idx) => ({
         id: j.id,
         workspace: targetWorkspace,
         title: j.title,
@@ -159,8 +233,10 @@ export default function QuickImportPage() {
         date_mix: j.date_mix || '',
         date_sub: j.date_sub || '',
         date_deadline: j.date_deadline || '',
+        schedule_steps: j.schedule_steps || [],
         is_included_in_billing: importStatus === 'pending',
-        status: importStatus
+        status: importStatus,
+        created_at: new Date(baseTs + idx * 1000).toISOString()
       }));
 
       const { error } = await supabase.from('jobs').insert(payload);
@@ -244,11 +320,39 @@ export default function QuickImportPage() {
           </div>
         </div>
 
+        {isFlexibleOrEpisode && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-[#0a0b0e] border border-[#262933] rounded-xl p-3">
+            <div>
+              <label className="text-[11px] text-[#8e94a4] block mb-1 font-bold">ชื่อเรื่อง (กรณีในแชทไม่มีระบุ):</label>
+              <input
+                type="text"
+                value={customTitle}
+                onChange={(e) => setCustomTitle(e.target.value)}
+                placeholder="เช่น คัมภีร์วิถีเซียน"
+                className="w-full bg-[#12141a] border border-[#262933] rounded-lg px-2.5 py-2 text-xs text-white focus:border-red-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-[#8e94a4] block mb-1 font-bold">เดือนอ้างอิง (สำหรับวันที่ในแชท):</label>
+              <input
+                type="month"
+                value={refMonth}
+                onChange={(e) => setRefMonth(e.target.value)}
+                className="w-full bg-[#12141a] border border-[#262933] rounded-lg px-2.5 py-2 text-xs text-white font-mono focus:border-red-500 focus:outline-none"
+              />
+            </div>
+          </div>
+        )}
+
         <div>
           <label className="text-xs text-[#8e94a4] block mb-1 font-bold">วางข้อความดิบ:</label>
           <textarea 
             rows={9}
-            placeholder={`GS269_61_84\nhttps://drive.google.com/drive/folders/...\n26-10-26  27-10-26  28-10-26  29-10-26  30-10-26\n\nDW335_42_75\nhttps://drive.google.com/drive/folders/...\n23-10-26  24-10-26  25-10-26  26-10-26`}
+            placeholder={
+              isFlexibleOrEpisode
+                ? `ตำนานเทพกู้จักรวาล\nอีพี 99-113\n【พากย์】 18-19-20-21\n【มิกซ์】 22-23-24\n【ส่ง】 29`
+                : `GS269_61_84\nhttps://drive.google.com/drive/folders/...\n26-10-26  27-10-26  28-10-26  29-10-26  30-10-26\n\nDW335_42_75\nhttps://drive.google.com/drive/folders/...\n23-10-26  24-10-26  25-10-26  26-10-26`
+            }
             value={rawText}
             onChange={(e) => setRawText(e.target.value)}
             className="w-full bg-[#0a0b0e] border border-[#262933] rounded-xl p-3 text-xs text-white placeholder-[#454954] font-mono focus:border-red-500 focus:outline-none"
@@ -287,8 +391,12 @@ export default function QuickImportPage() {
               <div key={idx} className="bg-[#12141a] border border-[#262933] p-3 rounded-xl text-xs flex justify-between items-center">
                 <div>
                   <div className="flex items-center gap-2">
-                    <span className="font-bold text-white">{j.title} {j.episode ? `ตอน ${j.episode}` : ''}</span>
-                    <span className="text-red-400 font-mono font-bold">({j.minutes} นาที)</span>
+                    <span className="font-bold text-white">{j.title} {j.episode ? `EP ${j.episode}` : ''}</span>
+                    <span className="text-red-400 font-mono font-bold">
+                      {activeWs.billing_unit === 'episode'
+                        ? `(฿${activeWs.rate_per_unit.toLocaleString()})`
+                        : `(${j.minutes} นาที)`}
+                    </span>
                     <span className={`text-[10px] px-1.5 py-0.5 rounded border ${
                       importStatus === 'pending' ? 'bg-red-950/40 text-red-300 border-red-900/40' : 'bg-amber-950/40 text-amber-300 border-amber-900/40'
                     }`}>
@@ -296,7 +404,9 @@ export default function QuickImportPage() {
                     </span>
                   </div>
                   <div className="text-[10px] text-[#6b7280] mt-0.5 font-mono">
-                    มิกซ์: {j.date_mix || '-'} | เดดไลน์: {j.date_deadline || '-'}
+                    {j.schedule_steps && j.schedule_steps.length > 0
+                      ? j.schedule_steps.map(s => `${s.label}: ${formatStepDateRange(s.dates, true)}`).join(' | ')
+                      : `มิกซ์: ${j.date_mix || '-'} | เดดไลน์: ${j.date_deadline || '-'}`}
                   </div>
                 </div>
                 {j.drive_url ? (
