@@ -95,6 +95,7 @@ export default function QuickImportPage() {
             episode: ep,
             minutes: 0,
             drive_url: parsed.drive_url,
+            drive_url_mix: parsed.drive_url_mix,
             date_glao: parsed.date_glao,
             date_pak: parsed.date_pak,
             date_mix: parsed.date_mix,
@@ -228,6 +229,7 @@ export default function QuickImportPage() {
         episode: j.episode,
         minutes: j.minutes,
         drive_url: j.drive_url || '',
+        ...(isFlexibleOrEpisode ? { drive_url_mix: j.drive_url_mix || '' } : {}),
         date_glao: j.date_glao || '',
         date_pak: j.date_pak || '',
         date_mix: j.date_mix || '',
@@ -409,13 +411,31 @@ export default function QuickImportPage() {
                       : `มิกซ์: ${j.date_mix || '-'} | เดดไลน์: ${j.date_deadline || '-'}`}
                   </div>
                 </div>
-                {j.drive_url ? (
-                  <span className="text-[10px] text-emerald-400 bg-emerald-950/30 border border-emerald-900/40 px-2 py-0.5 rounded-md">
-                    มี Drive
-                  </span>
-                ) : (
-                  <span className="text-[10px] text-[#555a66]">ไม่มี Drive</span>
-                )}
+                <div className="flex items-center gap-1 shrink-0">
+                  {isFlexibleOrEpisode ? (
+                    <>
+                      {j.drive_url && (
+                        <span className="text-[10px] text-emerald-400 bg-emerald-950/30 border border-emerald-900/40 px-2 py-0.5 rounded-md">
+                          Drive พากย์
+                        </span>
+                      )}
+                      {j.drive_url_mix && (
+                        <span className="text-[10px] text-cyan-400 bg-cyan-950/30 border border-cyan-900/40 px-2 py-0.5 rounded-md">
+                          Drive มิกซ์
+                        </span>
+                      )}
+                      {!j.drive_url && !j.drive_url_mix && (
+                        <span className="text-[10px] text-[#555a66]">ไม่มี Drive</span>
+                      )}
+                    </>
+                  ) : j.drive_url ? (
+                    <span className="text-[10px] text-emerald-400 bg-emerald-950/30 border border-emerald-900/40 px-2 py-0.5 rounded-md">
+                      มี Drive
+                    </span>
+                  ) : (
+                    <span className="text-[10px] text-[#555a66]">ไม่มี Drive</span>
+                  )}
+                </div>
               </div>
             ))}
           </div>

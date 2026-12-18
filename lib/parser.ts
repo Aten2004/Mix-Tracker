@@ -38,7 +38,8 @@ export interface JobItem {
   title: string;
   episode: string;
   minutes: number;
-  drive_url?: string;    // ลิงก์ Drive สำหรับเปิดไฟล์งาน
+  drive_url?: string;    // ลิงก์ Drive สำหรับเปิดไฟล์งาน (หรือส่วนพากย์)
+  drive_url_mix?: string; // ลิงก์ Drive ส่วนมิกซ์ (สำหรับทีมที่มี 2 ลิงก์)
   on_air_url?: string;
   date_glao: string;
   date_pak: string;
@@ -432,19 +433,49 @@ function inferStepKind(label: string): ScheduleStepKind {
   return 'normal';
 }
 
+export function normalizeHttpUrl(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+}
+
 export function parseFlexibleChatSchedule(
   text: string,
   refYear: number,
   refMonth: number
 ) {
   let drive_url = '';
-  const urlMatch = text.match(/(https?:\/\/[^\s]+)/);
-  if (urlMatch) {
-    drive_url = urlMatch[0];
+  let drive_url_mix = '';
+  const unassignedUrls: string[] = [];
+
+  const rawLines = text.split(/\r?\n/);
+  for (let i = 0; i < rawLines.length; i++) {
+    const rawLine = rawLines[i];
+    const urls = rawLine.match(/(https?:\/\/[^\s]+)/g);
+    if (!urls || urls.length === 0) continue;
+
+    const lineLabel = rawLine.replace(/(https?:\/\/[^\s]+)/g, '').trim();
+    const prevLine = i > 0 ? rawLines[i - 1].trim() : '';
+    const prevHasUrl = /(https?:\/\/[^\s]+)/.test(prevLine);
+    const contextText = lineLabel || (!prevHasUrl ? prevLine : '');
+
+    for (const u of urls) {
+      if (/มิกซ์|mix/i.test(contextText) && !drive_url_mix) {
+        drive_url_mix = u;
+      } else if (/พากย์|pak/i.test(contextText) && !drive_url) {
+        drive_url = u;
+      } else {
+        unassignedUrls.push(u);
+      }
+    }
   }
 
-  const lines = text
-    .split(/\r?\n/)
+  for (const u of unassignedUrls) {
+    if (!drive_url) drive_url = u;
+    else if (!drive_url_mix && u !== drive_url) drive_url_mix = u;
+  }
+
+  const lines = rawLines
     .map(l => l.replace(/(https?:\/\/[^\s]+)/g, '').trim())
     .filter(Boolean);
 
@@ -523,6 +554,7 @@ export function parseFlexibleChatSchedule(
     episodes,
     episodeExpr,
     drive_url,
+    drive_url_mix,
     steps,
     ...legacy
   };

@@ -7,6 +7,7 @@ import {
   ScheduleStep,
   WorkspaceConfig,
   deriveLegacyDatesFromSteps,
+  normalizeHttpUrl,
   parseEpisodeList,
   parseFlexibleChatSchedule
 } from '@/lib/parser';
@@ -36,6 +37,7 @@ export default function FlexibleJobForm({
   const [episodeInput, setEpisodeInput] = useState('');
   const [minutesInput, setMinutesInput] = useState('');
   const [driveUrl, setDriveUrl] = useState('');
+  const [driveUrlMix, setDriveUrlMix] = useState('');
   const [steps, setSteps] = useState<ScheduleStep[]>([]);
   const [parseFeedback, setParseFeedback] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -57,6 +59,7 @@ export default function FlexibleJobForm({
     if (parsed.title) setTitle(parsed.title);
     if (parsed.episodeExpr) setEpisodeInput(parsed.episodeExpr);
     if (parsed.drive_url) setDriveUrl(parsed.drive_url);
+    if (parsed.drive_url_mix) setDriveUrlMix(parsed.drive_url_mix);
     if (parsed.steps.length > 0) setSteps(parsed.steps);
 
     setParseFeedback(
@@ -87,12 +90,16 @@ export default function FlexibleJobForm({
     const fallbackDeadline = legacy.date_deadline || legacy.date_mix || new Date().toISOString().split('T')[0];
     const mins = isEpisodeMode ? 0 : (parseFloat(minutesInput) || 0);
 
+    const normalizedPak = normalizeHttpUrl(driveUrl);
+    const normalizedMix = normalizeHttpUrl(driveUrlMix);
+
     const payload: Omit<JobItem, 'id'>[] = epsToCreate.map(ep => ({
       workspace: workspace.name,
       title: cleanTitle,
       episode: ep,
       minutes: mins,
-      drive_url: driveUrl.trim(),
+      drive_url: normalizedPak,
+      drive_url_mix: normalizedMix,
       on_air_url: '',
       date_glao: legacy.date_glao,
       date_pak: legacy.date_pak,
@@ -112,6 +119,7 @@ export default function FlexibleJobForm({
         setEpisodeInput('');
         setMinutesInput('');
         setDriveUrl('');
+        setDriveUrlMix('');
         setSteps([]);
         setParseFeedback(null);
       }
@@ -237,29 +245,40 @@ export default function FlexibleJobForm({
         </div>
       </div>
 
-      <div className={`grid grid-cols-1 ${!isEpisodeMode ? 'sm:grid-cols-2' : ''} gap-2.5`}>
-        {!isEpisodeMode && (
-          <div>
-            <label className="text-xs text-[#8e94a4] block mb-1">จำนวนนาที (ต่อรายการ)</label>
-            <input
-              type="number"
-              step="any"
-              min="0"
-              value={minutesInput}
-              onChange={(e) => setMinutesInput(e.target.value)}
-              placeholder="เช่น 75"
-              className="w-full bg-[#0a0b0e] border border-[#262933] rounded-xl px-3 py-2 text-xs text-white placeholder-[#454954] focus:border-red-500 focus:outline-none font-mono"
-            />
-          </div>
-        )}
+      {!isEpisodeMode && (
         <div>
-          <label className="text-xs text-[#8e94a4] block mb-1">ลิงก์ Google Drive (ถ้ามี)</label>
+          <label className="text-xs text-[#8e94a4] block mb-1">จำนวนนาที (ต่อรายการ)</label>
+          <input
+            type="number"
+            step="any"
+            min="0"
+            value={minutesInput}
+            onChange={(e) => setMinutesInput(e.target.value)}
+            placeholder="เช่น 75"
+            className="w-full bg-[#0a0b0e] border border-[#262933] rounded-xl px-3 py-2 text-xs text-white placeholder-[#454954] focus:border-red-500 focus:outline-none font-mono"
+          />
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div>
+          <label className="text-xs text-[#8e94a4] block mb-1">ลิงก์ Drive ส่วนพากย์ (ถ้ามี)</label>
           <input
             type="text"
             value={driveUrl}
             onChange={(e) => setDriveUrl(e.target.value)}
             placeholder="https://drive.google.com/..."
-            className="w-full bg-[#0a0b0e] border border-[#262933] rounded-xl px-3 py-2 text-xs text-white placeholder-[#454954] focus:border-red-500 focus:outline-none font-mono"
+            className="w-full bg-[#0a0b0e] border border-[#262933] rounded-xl px-3 py-2 text-xs text-white placeholder-[#454954] focus:border-emerald-500/70 focus:outline-none font-mono"
+          />
+        </div>
+        <div>
+          <label className="text-xs text-[#8e94a4] block mb-1">ลิงก์ Drive ส่วนมิกซ์ (ถ้ามี)</label>
+          <input
+            type="text"
+            value={driveUrlMix}
+            onChange={(e) => setDriveUrlMix(e.target.value)}
+            placeholder="https://drive.google.com/..."
+            className="w-full bg-[#0a0b0e] border border-[#262933] rounded-xl px-3 py-2 text-xs text-white placeholder-[#454954] focus:border-cyan-500/70 focus:outline-none font-mono"
           />
         </div>
       </div>

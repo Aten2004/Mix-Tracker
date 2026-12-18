@@ -52,7 +52,8 @@ import {
   getJobDateBounds,
   getJobStepsOnDate,
   summarizeEpisodeNumbers,
-  parseFlexibleChatSchedule
+  parseFlexibleChatSchedule,
+  normalizeHttpUrl
 } from '@/lib/parser';
 import WorkspaceConfigModal from '@/components/WorkspaceConfigModal';
 import FlexibleScheduleEditor from '@/components/FlexibleScheduleEditor';
@@ -403,6 +404,7 @@ export default function App() {
   const [copiedNoteId, setCopiedNoteId] = useState<string | null>(null);
 
   const [editingJob, setEditingJob] = useState<ExtendedJobItem | null>(null);
+  const [applyDriveToSeries, setApplyDriveToSeries] = useState(false);
   const [onAirModalJob, setOnAirModalJob] = useState<ExtendedJobItem | null>(null);
   const [onAirUrlInput, setOnAirUrlInput] = useState('');
 
@@ -552,6 +554,7 @@ export default function App() {
           episode: row.episode || '',
           minutes: Number(row.minutes) || 0,
           drive_url: row.drive_url || '',
+          drive_url_mix: row.drive_url_mix || '',
           on_air_url: row.on_air_url || '',
           date_glao: row.date_glao || '',
           date_pak: row.date_pak || '',
@@ -627,7 +630,12 @@ export default function App() {
   };
 
   const isSchemaErrorMsg = (msg: string) =>
-    /column|schema cache|billing_unit|rate_per_unit|tax_rate|naming_mode|schedule_mode|schedule_steps/i.test(msg);
+    /column|schema cache|billing_unit|rate_per_unit|tax_rate|naming_mode|schedule_mode|schedule_steps|drive_url_mix/i.test(msg);
+
+  const openEditJob = (job: ExtendedJobItem) => {
+    setApplyDriveToSeries(false);
+    setEditingJob(job);
+  };
 
   const handleSaveWorkspaceConfig = async (config: WorkspaceConfig, previousName?: string) => {
     if (!previousName) {
@@ -867,6 +875,7 @@ export default function App() {
       episode: j.episode,
       minutes: j.minutes,
       drive_url: j.drive_url || '',
+      drive_url_mix: j.drive_url_mix || '',
       on_air_url: j.on_air_url || '',
       date_glao: j.date_glao || '',
       date_pak: j.date_pak || '',
@@ -894,7 +903,7 @@ export default function App() {
     setDialogState({
       title: 'เกิดข้อผิดพลาด',
       desc: isSchemaErrorMsg(error.message)
-        ? `ฐานข้อมูลยังไม่มีคอลัมน์ schedule_steps กรุณารันไฟล์ SQL migration (20261218_team_rates_and_flexible_schedule.sql) ใน Supabase ก่อน\n\nรายละเอียด: ${error.message}`
+        ? `ฐานข้อมูลยังไม่มีคอลัมน์ใหม่ กรุณารันคำสั่ง SQL นี้ใน Supabase → SQL Editor ก่อน:\n\nALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS drive_url_mix text DEFAULT ''::text;\n\nรายละเอียด: ${error.message}`
         : error.message,
       type: 'alert'
     });
@@ -903,16 +912,18 @@ export default function App() {
 
   const handleSaveEditJob = () => {
     if (!editingJob) return;
+    const applyAll = applyDriveToSeries && isEpisodeMode;
     setDialogState({
       type: 'confirm',
       title: 'ยืนยันการแก้ไขข้อมูล',
-      desc: `ต้องการบันทึกการแก้ไขของงาน "${editingJob.title}" ใช่หรือไม่?`,
+      desc: applyAll
+        ? `ต้องการบันทึกการแก้ไขของงาน "${editingJob.title}" และอัปเดตลิงก์ Drive (ส่วนพากย์/ส่วนมิกซ์) ให้ทุกตอนของเรื่องนี้ในรอบเดียวกันใช่หรือไม่?`
+        : `ต้องการบันทึกการแก้ไขของงาน "${editingJob.title}" ใช่หรือไม่?`,
       confirmText: 'บันทึก',
       onConfirm: async () => {
-        const trimmedOnAir = (editingJob.on_air_url || '').trim();
-        const normalizedOnAir = trimmedOnAir
-          ? (/^https?:\/\//i.test(trimmedOnAir) ? trimmedOnAir : `https://${trimmedOnAir}`)
-          : '';
+        const normalizedOnAir = normalizeHttpUrl(editingJob.on_air_url || '');
+        const normalizedDrivePak = normalizeHttpUrl(editingJob.drive_url || '');
+        const normalizedDriveMix = normalizeHttpUrl(editingJob.drive_url_mix || '');
 
         const steps = editingJob.schedule_steps || [];
         const hasFlexible = steps.length > 0;
@@ -922,7 +933,7 @@ export default function App() {
           title: editingJob.title,
           episode: editingJob.episode,
           minutes: editingJob.minutes,
-          drive_url: editingJob.drive_url || '',
+          drive_url: normalizedDrivePak,
           on_air_url: normalizedOnAir,
           date_glao: derived ? derived.date_glao : (editingJob.date_glao || ''),
           date_pak: derived ? derived.date_pak : (editingJob.date_pak || ''),
@@ -936,14 +947,35 @@ export default function App() {
         if (hasFlexible || isFlexibleSchedule) {
           updatePayload.schedule_steps = steps;
         }
+        if (isFlexibleSchedule || isEpisodeMode || Boolean(normalizedDriveMix)) {
+          updatePayload.drive_url_mix = normalizedDriveMix;
+        }
 
         const { error } = await supabase.from('jobs').update(updatePayload).eq('id', editingJob.id);
 
         if (!error) {
+          if (applyAll && editingJob.title.trim()) {
+            await supabase
+              .from('jobs')
+              .update({
+                drive_url: normalizedDrivePak,
+                drive_url_mix: normalizedDriveMix
+              })
+              .eq('workspace', editingJob.workspace)
+              .eq('title', editingJob.title.trim())
+              .eq('status', editingJob.status);
+          }
+          setApplyDriveToSeries(false);
           setEditingJob(null);
           fetchData();
         } else {
-          setDialogState({ title: 'เกิดข้อผิดพลาด', desc: error.message, type: 'alert' });
+          setDialogState({
+            title: 'เกิดข้อผิดพลาด',
+            desc: isSchemaErrorMsg(error.message)
+              ? `ฐานข้อมูลยังไม่มีคอลัมน์ drive_url_mix กรุณารันคำสั่ง SQL นี้ใน Supabase → SQL Editor ก่อน:\n\nALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS drive_url_mix text DEFAULT ''::text;\n\nรายละเอียด: ${error.message}`
+              : error.message,
+            type: 'alert'
+          });
         }
       }
     });
@@ -2274,7 +2306,7 @@ export default function App() {
                           >
                             {isCopied ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
                           </button>
-                          <button onClick={() => setEditingJob(job)} className="p-1.5 bg-[#1c1f28] hover:bg-[#262a36] text-[#8e94a4] hover:text-white rounded-lg border border-[#262933] transition" title="แก้ไขงาน">
+                          <button onClick={() => openEditJob(job)} className="p-1.5 bg-[#1c1f28] hover:bg-[#262a36] text-[#8e94a4] hover:text-white rounded-lg border border-[#262933] transition" title="แก้ไขงาน">
                             <Edit3 size={13} />
                           </button>
                           <button 
@@ -2306,15 +2338,40 @@ export default function App() {
                             )}
                           </span>
 
-                          {job.drive_url && (
-                            <a 
-                              href={job.drive_url} 
-                              target="_blank" 
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1 text-[11px] bg-[#0e2a1b] hover:bg-[#133824] text-emerald-300 border border-emerald-600/40 px-2.5 py-0.5 rounded-lg transition font-medium shrink-0"
-                            >
-                              <FolderOpen size={12} className="text-emerald-400" /> Drive
-                            </a>
+                          {(isFlexibleSchedule || isEpisodeMode || Boolean(job.drive_url_mix)) ? (
+                            <>
+                              {job.drive_url && (
+                                <a
+                                  href={job.drive_url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 text-[11px] bg-[#0e2a1b] hover:bg-[#133824] text-emerald-300 border border-emerald-600/40 px-2.5 py-0.5 rounded-lg transition font-medium shrink-0"
+                                >
+                                  <FolderOpen size={12} className="text-emerald-400" /> Drive พากย์
+                                </a>
+                              )}
+                              {job.drive_url_mix && (
+                                <a
+                                  href={job.drive_url_mix}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 text-[11px] bg-[#0e1e2a] hover:bg-[#13293a] text-cyan-300 border border-cyan-500/40 px-2.5 py-0.5 rounded-lg transition font-medium shrink-0"
+                                >
+                                  <FolderOpen size={12} className="text-cyan-400" /> Drive มิกซ์
+                                </a>
+                              )}
+                            </>
+                          ) : (
+                            job.drive_url && (
+                              <a 
+                                href={job.drive_url} 
+                                target="_blank" 
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 text-[11px] bg-[#0e2a1b] hover:bg-[#133824] text-emerald-300 border border-emerald-600/40 px-2.5 py-0.5 rounded-lg transition font-medium shrink-0"
+                              >
+                                <FolderOpen size={12} className="text-emerald-400" /> Drive
+                              </a>
+                            )
                           )}
                         </div>
 
@@ -2495,7 +2552,7 @@ export default function App() {
                   <span className="text-[#8e94a4] font-medium">งานวันที่ {formatToDisplayDate(selectedCalDate)}:</span>
                   <div className="mt-2 space-y-2">
                     {isEpisodeMode ? (() => {
-                      const grouped = new Map<string, { title: string; episodes: string[]; count: number; stepBadges: ScheduleStep[]; driveUrl: string }>();
+                      const grouped = new Map<string, { title: string; episodes: string[]; count: number; stepBadges: ScheduleStep[]; driveUrl: string; driveUrlMix: string }>();
                       jobsOnDate.forEach(j => {
                         const activeSteps = getJobStepsOnDate(j, selectedCalDate);
                         const stepKey = activeSteps.map(s => `${s.label}:${s.kind || 'normal'}`).join('|');
@@ -2505,13 +2562,15 @@ export default function App() {
                           if (j.episode) existing.episodes.push(j.episode);
                           existing.count += 1;
                           if (!existing.driveUrl && j.drive_url) existing.driveUrl = j.drive_url;
+                          if (!existing.driveUrlMix && j.drive_url_mix) existing.driveUrlMix = j.drive_url_mix;
                         } else {
                           grouped.set(groupKey, {
                             title: j.title,
                             episodes: j.episode ? [j.episode] : [],
                             count: 1,
                             stepBadges: activeSteps,
-                            driveUrl: j.drive_url || ''
+                            driveUrl: j.drive_url || '',
+                            driveUrlMix: j.drive_url_mix || ''
                           });
                         }
                       });
@@ -2530,8 +2589,13 @@ export default function App() {
                                 </span>
                               )}
                               {grp.driveUrl && (
-                                <a href={grp.driveUrl} target="_blank" rel="noreferrer" className="text-red-400 ml-1">
-                                  <FolderOpen size={12} />
+                                <a href={grp.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-[10px] text-emerald-400 hover:text-emerald-300 font-semibold ml-1" title="Drive ส่วนพากย์">
+                                  <FolderOpen size={11} /> พากย์
+                                </a>
+                              )}
+                              {grp.driveUrlMix && (
+                                <a href={grp.driveUrlMix} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-[10px] text-cyan-400 hover:text-cyan-300 font-semibold ml-1" title="Drive ส่วนมิกซ์">
+                                  <FolderOpen size={11} /> มิกซ์
                                 </a>
                               )}
                             </div>
@@ -2573,7 +2637,12 @@ export default function App() {
                                 <span className="font-bold text-white text-sm">{j.title}</span>
                                 {j.episode && <span className="text-[10px] text-[#8e94a4]">ตอน {j.episode}</span>}
                                 {j.drive_url && (
-                                  <a href={j.drive_url} target="_blank" rel="noreferrer" className="text-red-400 ml-1">
+                                  <a href={j.drive_url} target="_blank" rel="noreferrer" className="text-red-400 ml-1" title={j.drive_url_mix ? 'Drive พากย์' : 'Drive'}>
+                                    <FolderOpen size={12} />
+                                  </a>
+                                )}
+                                {j.drive_url_mix && (
+                                  <a href={j.drive_url_mix} target="_blank" rel="noreferrer" className="text-cyan-400 ml-1" title="Drive มิกซ์">
                                     <FolderOpen size={12} />
                                   </a>
                                 )}
@@ -2857,7 +2926,7 @@ export default function App() {
                                   >
                                     {isCopied ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
                                   </button>
-                                  <button onClick={() => setEditingJob(j)} className="text-[#8e94a4] hover:text-white p-1" title="แก้ไขงาน">
+                                  <button onClick={() => openEditJob(j)} className="text-[#8e94a4] hover:text-white p-1" title="แก้ไขงาน">
                                     <Edit3 size={13} />
                                   </button>
                                   <button onClick={() => handleMarkJobAsBilled(j)} className="text-[#8e94a4] hover:text-amber-400 p-1" title="ย้ายไปปิดรอบแล้ว">
@@ -2925,11 +2994,20 @@ export default function App() {
                               <td className="py-2.5 px-2 text-center text-red-400 font-mono font-bold whitespace-nowrap">
                                 {isEpisodeMode ? `฿${rate.toLocaleString()}` : `${j.minutes}`}
                               </td>
-                              <td className="py-2.5 px-2 text-center">
-                                {j.drive_url ? (
-                                  <a href={j.drive_url} target="_blank" rel="noreferrer" className="text-red-400 hover:text-white inline-flex items-center justify-center p-1">
-                                    <FolderOpen size={13} />
-                                  </a>
+                              <td className="py-2.5 px-2 text-center whitespace-nowrap">
+                                {(j.drive_url || j.drive_url_mix) ? (
+                                  <div className="inline-flex items-center justify-center gap-1.5">
+                                    {j.drive_url && (
+                                      <a href={j.drive_url} target="_blank" rel="noreferrer" className="text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-0.5 text-[10px] font-bold" title="Drive ส่วนพากย์">
+                                        <FolderOpen size={12} /> พากย์
+                                      </a>
+                                    )}
+                                    {j.drive_url_mix && (
+                                      <a href={j.drive_url_mix} target="_blank" rel="noreferrer" className="text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-0.5 text-[10px] font-bold" title="Drive ส่วนมิกซ์">
+                                        <FolderOpen size={12} /> มิกซ์
+                                      </a>
+                                    )}
+                                  </div>
                                 ) : '-'}
                               </td>
                               <td className="py-2.5 px-2.5 text-center text-[#a6adbb] font-mono text-[11px] max-w-[180px] truncate" title={otherText}>
@@ -2961,7 +3039,7 @@ export default function App() {
                                   <button onClick={() => handleCopyJob(j)} className={`p-1 rounded transition ${isCopied ? 'text-emerald-400' : 'text-[#8e94a4] hover:text-white'}`} title="คัดลอก">
                                     {isCopied ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
                                   </button>
-                                  <button onClick={() => setEditingJob(j)} className="text-[#8e94a4] hover:text-white p-1" title="แก้ไขงาน">
+                                  <button onClick={() => openEditJob(j)} className="text-[#8e94a4] hover:text-white p-1" title="แก้ไขงาน">
                                     <Edit3 size={13} />
                                   </button>
                                   <button onClick={() => handleMarkJobAsBilled(j)} className="text-[#8e94a4] hover:text-amber-400 p-1" title="ย้ายไปปิดรอบแล้ว">
@@ -3150,11 +3228,20 @@ export default function App() {
                               <td className="py-2.5 px-2 text-center text-amber-400 font-mono font-bold whitespace-nowrap">
                                 {isEpisodeMode ? `฿${rate.toLocaleString()}` : j.minutes}
                               </td>
-                              <td className="py-2.5 px-2 text-center">
-                                {j.drive_url ? (
-                                  <a href={j.drive_url} target="_blank" rel="noreferrer" className="text-red-400 hover:text-white inline-flex items-center justify-center p-1">
-                                    <FolderOpen size={13} />
-                                  </a>
+                              <td className="py-2.5 px-2 text-center whitespace-nowrap">
+                                {(j.drive_url || j.drive_url_mix) ? (
+                                  <div className="inline-flex items-center justify-center gap-1.5">
+                                    {j.drive_url && (
+                                      <a href={j.drive_url} target="_blank" rel="noreferrer" className="text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-0.5 text-[10px] font-bold" title="Drive ส่วนพากย์">
+                                        <FolderOpen size={12} /> พากย์
+                                      </a>
+                                    )}
+                                    {j.drive_url_mix && (
+                                      <a href={j.drive_url_mix} target="_blank" rel="noreferrer" className="text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-0.5 text-[10px] font-bold" title="Drive ส่วนมิกซ์">
+                                        <FolderOpen size={12} /> มิกซ์
+                                      </a>
+                                    )}
+                                  </div>
                                 ) : '-'}
                               </td>
                               <td className="py-2.5 px-2.5 text-center text-[#8e94a4] font-mono whitespace-nowrap">{mixText}</td>
@@ -3705,7 +3792,7 @@ export default function App() {
           <div className="bg-[#12141a] border border-red-500/50 rounded-2xl p-5 max-w-sm w-full space-y-3.5 shadow-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex justify-between items-center border-b border-[#262933] pb-2">
               <h4 className="text-sm font-bold text-white">แก้ไขงาน {editingJob.title}</h4>
-              <button onClick={() => setEditingJob(null)} className="text-[#8e94a4] hover:text-white">
+              <button onClick={() => { setApplyDriveToSeries(false); setEditingJob(null); }} className="text-[#8e94a4] hover:text-white">
                 <X size={16} />
               </button>
             </div>
@@ -3721,16 +3808,54 @@ export default function App() {
                 />
               </div>
 
-              <div>
-                <label className="text-[#8e94a4] block mb-1">ลิงก์ Google Drive</label>
-                <input 
-                  type="text" 
-                  value={editingJob.drive_url || ''}
-                  onChange={(e) => setEditingJob({ ...editingJob, drive_url: e.target.value })}
-                  placeholder="https://drive.google.com/..."
-                  className="w-full bg-[#0a0b0e] border border-[#262933] rounded-lg p-2 text-white"
-                />
-              </div>
+              {(isFlexibleSchedule || isEpisodeMode || Boolean(editingJob.drive_url_mix)) ? (
+                <div className="space-y-2 bg-[#0a0b0e]/60 border border-[#262933] rounded-xl p-2.5">
+                  <div>
+                    <label className="text-emerald-400 font-bold block mb-1">ลิงก์ Google Drive (ส่วนพากย์)</label>
+                    <input
+                      type="text"
+                      value={editingJob.drive_url || ''}
+                      onChange={(e) => setEditingJob({ ...editingJob, drive_url: e.target.value })}
+                      placeholder="https://drive.google.com/..."
+                      className="w-full bg-[#0a0b0e] border border-[#262933] focus:border-emerald-500/70 focus:outline-none rounded-lg p-2 text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-cyan-400 font-bold block mb-1">ลิงก์ Google Drive (ส่วนมิกซ์)</label>
+                    <input
+                      type="text"
+                      value={editingJob.drive_url_mix || ''}
+                      onChange={(e) => setEditingJob({ ...editingJob, drive_url_mix: e.target.value })}
+                      placeholder="https://drive.google.com/..."
+                      className="w-full bg-[#0a0b0e] border border-[#262933] focus:border-cyan-500/70 focus:outline-none rounded-lg p-2 text-white font-mono"
+                    />
+                  </div>
+                  {isEpisodeMode && editingJob.title.trim() && (
+                    <label className="flex items-start gap-2 pt-1 text-[11px] text-[#a6adbb] cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={applyDriveToSeries}
+                        onChange={(e) => setApplyDriveToSeries(e.target.checked)}
+                        className="mt-0.5 accent-red-500"
+                      />
+                      <span>
+                        อัปเดตลิงก์ Drive นี้ให้ทุกตอนของเรื่อง <strong className="text-white">&quot;{editingJob.title}&quot;</strong> ในรอบเดียวกันด้วย
+                      </span>
+                    </label>
+                  )}
+                </div>
+              ) : (
+                <div>
+                  <label className="text-[#8e94a4] block mb-1">ลิงก์ Google Drive</label>
+                  <input 
+                    type="text" 
+                    value={editingJob.drive_url || ''}
+                    onChange={(e) => setEditingJob({ ...editingJob, drive_url: e.target.value })}
+                    placeholder="https://drive.google.com/..."
+                    className="w-full bg-[#0a0b0e] border border-[#262933] rounded-lg p-2 text-white"
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="text-[#8e94a4] block mb-1">ลิงก์ออนแอร์ (ลบออกเพื่อยกเลิกสถานะออนแล้ว)</label>
@@ -3781,15 +3906,19 @@ export default function App() {
                         const refY = editingJob.date_mix ? parseInt(editingJob.date_mix.slice(0, 4), 10) : year;
                         const refM = editingJob.date_mix ? parseInt(editingJob.date_mix.slice(5, 7), 10) : month + 1;
                         const parsed = parseFlexibleChatSchedule(val, refY || year, refM || month + 1);
-                        if (parsed.steps.length > 0) {
+                        if (parsed.steps.length > 0 || parsed.drive_url || parsed.drive_url_mix) {
                           setEditingJob(prev => prev ? ({
                             ...prev,
-                            schedule_steps: parsed.steps,
-                            date_glao: parsed.date_glao,
-                            date_pak: parsed.date_pak,
-                            date_mix: parsed.date_mix,
-                            date_sub: parsed.date_sub,
-                            date_deadline: parsed.date_deadline || parsed.date_mix
+                            ...(parsed.drive_url ? { drive_url: parsed.drive_url } : {}),
+                            ...(parsed.drive_url_mix ? { drive_url_mix: parsed.drive_url_mix } : {}),
+                            ...(parsed.steps.length > 0 ? {
+                              schedule_steps: parsed.steps,
+                              date_glao: parsed.date_glao,
+                              date_pak: parsed.date_pak,
+                              date_mix: parsed.date_mix,
+                              date_sub: parsed.date_sub,
+                              date_deadline: parsed.date_deadline || parsed.date_mix
+                            } : {})
                           }) : null);
                         }
                       }}
@@ -3963,7 +4092,7 @@ export default function App() {
             </div>
 
             <div className="flex gap-2 pt-2">
-              <button onClick={() => setEditingJob(null)} className="flex-1 bg-[#1c1f28] hover:bg-[#262a36] text-[#8e94a4] font-bold py-2 rounded-xl text-xs transition">
+              <button onClick={() => { setApplyDriveToSeries(false); setEditingJob(null); }} className="flex-1 bg-[#1c1f28] hover:bg-[#262a36] text-[#8e94a4] font-bold py-2 rounded-xl text-xs transition">
                 ยกเลิก
               </button>
               <button onClick={handleSaveEditJob} className="flex-1 bg-red-600 hover:bg-red-500 text-white font-bold py-2 rounded-xl text-xs transition">
